@@ -155,8 +155,8 @@ echo "--> Generating .config for $VARIANT..."
     echo "CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE}=y"
     echo "CONFIG_TARGET_DEVICE_PACKAGES_airoha_${SUBTARGET}_DEVICE_${DEVICE}=\"\""
     echo ""
-    echo "# 完整内核模块依赖树 (opkg 兼容)"
-    echo "CONFIG_ALL_KMODS=y"
+    echo "# 仅按需编译完整核心内核模块依赖树（避免 ALL_KMODS 引入不兼容模块）"
+    echo "# CONFIG_ALL_KMODS is not set"
     echo ""
     cat "$OVERLAY_DIR/configs/common-pure.config"
     echo ""
@@ -242,11 +242,11 @@ else
 fi
 
 if [ "$HAS_WIFI" = "0" ]; then
-    ! grep -q '^CONFIG_PACKAGE_kmod-mac80211=y$' .config
-    ! grep -q '^CONFIG_PACKAGE_kmod-cfg80211=y$' .config
-    ! grep -q '^CONFIG_PACKAGE_kmod-mt7915e=y$' .config
-    ! grep -q '^CONFIG_PACKAGE_wpad-openssl=y$' .config
-    ! grep -q '^CONFIG_PACKAGE_hostapd-common=y$' .config
+    ! grep -qE '^CONFIG_PACKAGE_kmod-mac80211=[ym]$' .config
+    ! grep -qE '^CONFIG_PACKAGE_kmod-cfg80211=[ym]$' .config
+    ! grep -qE '^CONFIG_PACKAGE_kmod-mt7915e=[ym]$' .config
+    ! grep -qE '^CONFIG_PACKAGE_wpad-openssl=[ym]$' .config
+    ! grep -qE '^CONFIG_PACKAGE_hostapd-common=[ym]$' .config
 else
     grep -q '^CONFIG_PACKAGE_kmod-mt7915e=y$' .config
     grep -q '^CONFIG_PACKAGE_wpad-openssl=y$' .config

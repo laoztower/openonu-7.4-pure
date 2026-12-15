@@ -179,7 +179,7 @@ jobs:
 
           - **上游源码**：`OpenONU/OpenONU` (`main` 分支，Linux 7.4 内核)
           - **默认主题**：`luci-theme-openonu`（简体中文 + HTTPS）
-          - **核心特性**：完整 eBPF/BTF 支持、完整 USB 2.0/3.0 + 存储 + 文件系统 + USB 网卡/串口、完整 OpenWrt 底层内核依赖（`CONFIG_ALL_KMODS=y` + `kmods.tar.gz` 归档）
+          - **核心特性**：完整 eBPF/BTF 支持、完整 USB 2.0/3.0 + 存储 + 文件系统 + USB 网卡/串口、完整 OpenWrt 底层内核依赖（内置完整网络/容器/USB/eBPF 核心 kmod + `kmods.tar.gz` 归档）
           - **默认 root 密码**：`password`
 
           | 变体前缀 | 适用机型 | 类型 | 默认管理 IP | 说明 |
