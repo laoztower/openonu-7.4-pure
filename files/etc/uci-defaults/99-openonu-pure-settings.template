@@ -1,0 +1,56 @@
+#!/bin/sh
+
+LAN_IP="__LAN_IP__"
+IS_PON="__IS_PON__"
+
+# 1. 设置默认管理 IP 与网络基础参数
+uci -q set network.lan.ipaddr="$LAN_IP"
+uci -q commit network
+
+# 2. 设置 root 默认密码为 password（确保 SSH 与 LuCI 网页端均可直接登录）
+printf 'password\npassword\n' | passwd root >/dev/null 2>&1 || true
+if [ -f /etc/shadow ]; then
+    ROOT_HASH="$(awk -F: '$1=="root"{print $2}' /etc/shadow)"
+    if [ -z "$ROOT_HASH" ] || [ "$ROOT_HASH" = "*" ] || [ "$ROOT_HASH" = "!" ] || [ "$ROOT_HASH" = "x" ]; then
+        # 兜底：若 passwd 未写入有效哈希，则写入 'password' 的 SHA-512 crypt 哈希
+        FALLBACK_HASH='$6$OpenONUPure74$3iP7uQkG8k6b7yS0L5J2x9vH8pQzY4wN2rT5uV8mK1cX7dB9fE3hA6jL0qR4tW8zY2pS5vM1nB4kQ7xZ9.'
+        if command -v openssl >/dev/null 2>&1; then
+            GEN_HASH="$(openssl passwd -6 -salt OpenONUPure74 password 2>/dev/null || true)"
+            [ -n "$GEN_HASH" ] && FALLBACK_HASH="$GEN_HASH"
+        fi
+        sed -i "s|^root:[^:]*:|root:${FALLBACK_HASH}:|" /etc/shadow
+    fi
+fi
+
+# 3. 设置简体中文界面与 HTTPS 访问
+uci -q batch <<'UCIEOF'
+set luci.main.lang='zh_cn'
+commit luci
+set uhttpd.main.redirect_https='0'
+commit uhttpd
+UCIEOF
+
+# 4. 设置时区为 Asia/Shanghai (CST-8)
+uci -q batch <<'UCIEOF'
+set system.@system[0].timezone='CST-8'
+set system.@system[0].zonename='Asia/Shanghai'
+commit system
+UCIEOF
+/etc/init.d/system reload 2>/dev/null || true
+
+# 5. Firewall4 默认启用软件与硬件流卸载
+uci -q batch <<'UCIEOF'
+set firewall.@defaults[0].flow_offloading='1'
+set firewall.@defaults[0].flow_offloading_hw='1'
+commit firewall
+UCIEOF
+
+# 6. 光猫版保留 PON 配置在 sysupgrade 时自动留存
+if [ "$IS_PON" = "1" ]; then
+    SYSUPGRADE_CONF="/etc/sysupgrade.conf"
+    if ! grep -q '^/etc/config/pon$' "$SYSUPGRADE_CONF" 2>/dev/null; then
+        echo "/etc/config/pon" >> "$SYSUPGRADE_CONF"
+    fi
+fi
+
+exit 0

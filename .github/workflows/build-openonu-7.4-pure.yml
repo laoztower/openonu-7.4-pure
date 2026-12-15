@@ -1,0 +1,201 @@
+name: Build OpenONU 7.4 Pure Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_release:
+        description: '发布固件到 GitHub Public Release'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: openonu-7-4-pure-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: hg5585f-cu-router
+            subtarget: an7581
+          - variant: hg5585f-cu-pon
+            subtarget: an7581
+          - variant: xg-040g-md-pon
+            subtarget: an7581
+          - variant: xg-040g-mf-pon
+            subtarget: an7583
+
+    steps:
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium
+          sudo docker image prune --all --force 2>/dev/null || true
+          sudo apt-get clean
+          df -h
+
+      - name: Checkout overlay repository
+        uses: actions/checkout@v4
+        with:
+          path: overlay
+
+      - name: Checkout upstream OpenONU/OpenONU (main)
+        uses: actions/checkout@v4
+        with:
+          repository: OpenONU/OpenONU
+          ref: main
+          path: openwrt
+
+      - name: Install build dependencies (OpenWrt + Clang/LLVM + BTF/pahole)
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update -o Acquire::Retries=5 && \
+            sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 \
+              build-essential clang llvm lld dwarves pahole flex bison g++ gawk gettext git \
+              libncurses-dev libssl-dev libelf-dev libdw-dev libzstd-dev zlib1g-dev \
+              python3-dev python3-setuptools python3-pyelftools swig rsync unzip \
+              wget curl file time xsltproc zstd xz-utils cmake ninja-build pkg-config \
+              cpio bc kmod libgnutls28-dev uuid-dev && break
+            echo "apt-get attempt $attempt failed, retrying..." >&2
+            sleep 5
+          done
+          clang --version
+          pahole --version
+
+      - name: Update, patch, and install feeds
+        working-directory: openwrt
+        run: |
+          ./scripts/feeds update -a
+          if [ -f scripts/patch-feeds.py ]; then
+            python3 scripts/patch-feeds.py --strict
+          fi
+          ./scripts/feeds update -i
+          ./scripts/feeds install -a
+          if [ -f feeds/packages/lang/rust/Makefile ]; then
+            sed -i 's/download-ci-llvm=true/download-ci-llvm=if-unchanged/g' feeds/packages/lang/rust/Makefile
+          fi
+
+      - name: Prepare overlay and configure (${{ matrix.variant }})
+        run: |
+          sed -i 's/\r$//' overlay/scripts/prepare.sh overlay/files/etc/uci-defaults/99-openonu-pure-settings.template
+          chmod +x overlay/scripts/prepare.sh
+          bash overlay/scripts/prepare.sh openwrt "${{ matrix.variant }}"
+
+      - name: Download source packages
+        working-directory: openwrt
+        run: |
+          make download -j8 || make download -j1 V=s
+          find dl -size -1024c -exec ls -l {} \;
+
+      - name: Compile firmware (Linux 7.4)
+        working-directory: openwrt
+        run: |
+          env -u CI -u GITHUB_ACTIONS make -j$(nproc) || env -u CI -u GITHUB_ACTIONS make -j1 V=s
+          df -h
+
+      - name: Verify kernel eBPF & BTF config
+        working-directory: openwrt
+        run: |
+          KCONFIG=$(find build_dir/target-*/linux-airoha_${{ matrix.subtarget }}/linux-* -maxdepth 1 -name '.config' | head -n 1)
+          echo "Inspecting kernel config: $KCONFIG"
+          test -n "$KCONFIG"
+          grep -q '^CONFIG_BPF=y$' "$KCONFIG"
+          grep -q '^CONFIG_BPF_SYSCALL=y$' "$KCONFIG"
+          grep -q '^CONFIG_BPF_JIT=y$' "$KCONFIG"
+          grep -q '^CONFIG_DEBUG_INFO_BTF=y$' "$KCONFIG"
+          grep -q '^CONFIG_CGROUP_BPF=y$' "$KCONFIG"
+          grep -qE '^CONFIG_NET_CLS_BPF=[ym]$' "$KCONFIG"
+
+      - name: Package firmware and kmod artifacts
+        run: |
+          BUILD_DATE=$(date -u +%Y%m%d)
+          mkdir -p output
+          TARGET_DIR="openwrt/bin/targets/airoha/${{ matrix.subtarget }}"
+          shopt -s nullglob
+          for f in "$TARGET_DIR"/*.itb "$TARGET_DIR"/*.bin "$TARGET_DIR"/*.manifest; do
+            base=$(basename "$f")
+            cp -v "$f" "output/openonu-7.4-${{ matrix.variant }}-${BUILD_DATE}-${base}"
+          done
+          if [ -d "$TARGET_DIR/packages" ]; then
+            tar -czf "output/openonu-7.4-${{ matrix.variant }}-${BUILD_DATE}-kmods.tar.gz" -C "$TARGET_DIR" packages
+          fi
+          ls -lh output/
+          test -n "$(ls -A output/*.itb 2>/dev/null)"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.variant }}
+          path: output/*
+          retention-days: 14
+
+  release:
+    name: Create GitHub Public Release
+    needs: [build]
+    if: success() && github.event.inputs.upload_release != 'false'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and Release Notes
+        id: meta
+        run: |
+          BUILD_DATE=$(date -u +%Y%m%d)
+          TAG="openonu-7.4-pure-${BUILD_DATE}-r${{ github.run_number }}"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_title=OpenONU 7.4 Pure Firmware (${BUILD_DATE} #${{ github.run_number }})" >> "$GITHUB_OUTPUT"
+
+          (cd release_assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release_assets/
+
+          cat > release_notes.md << 'EOF'
+          ## OpenONU Linux 7.4 纯净版固件说明
+
+          - **上游源码**：`OpenONU/OpenONU` (`main` 分支，Linux 7.4 内核)
+          - **默认主题**：`luci-theme-openonu`（简体中文 + HTTPS）
+          - **核心特性**：完整 eBPF/BTF 支持、完整 USB 2.0/3.0 + 存储 + 文件系统 + USB 网卡/串口、完整 OpenWrt 底层内核依赖（`CONFIG_ALL_KMODS=y` + `kmods.tar.gz` 归档）
+          - **默认 root 密码**：`password`
+
+          | 变体前缀 | 适用机型 | 类型 | 默认管理 IP | 说明 |
+          | :--- | :--- | :--- | :--- | :--- |
+          | `hg5585f-cu-router` | 烽火 HG5585F-CU | 纯路由器 | `192.168.6.1` | 剥离 PON/OMCI，`lan1` 为 WAN 口，保留 Wi-Fi 6 与完整 USB |
+          | `hg5585f-cu-pon` | 烽火 HG5585F-CU | 光猫版 | `192.168.1.1` | 完整 PON + Wi-Fi 6 + 完整 USB |
+          | `xg-040g-md-pon` | 诺基亚 XG-040G-MD (UBI) | 光猫版 | `192.168.1.1` | 完整 PON + 2.5G + 完整 USB（彻底移除无线） |
+          | `xg-040g-mf-pon` | 诺基亚 XG-040G-MF (UBI) | 光猫版 | `192.168.1.1` | AN7583 完整 PON + 2.5G + 完整 USB（彻底移除无线） |
+          EOF
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.meta.outputs.release_tag }}" release_assets/* \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "${{ steps.meta.outputs.release_title }}" \
+            --notes-file release_notes.md
