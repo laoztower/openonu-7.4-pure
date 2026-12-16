@@ -67,6 +67,28 @@ if [ -f "$KERNEL_CFG" ]; then
     done
 fi
 
+# 2.5 HG5585F-CU 清理 DTS 中残留的 airoha,npu / airoha,eth 绑定（避免与 OpenONU 通用 NPU 固件冲突）
+if [ "$DEVICE" = "fiberhome_hg5585f-cu" ]; then
+    COMMON_DTSI="target/linux/airoha/dts/an7581-fiberhome-hg5585f-common.dtsi"
+    if [ -f "$COMMON_DTSI" ]; then
+        echo "--> Removing legacy airoha,npu / airoha,eth bindings from $COMMON_DTSI..."
+        python3 - "$COMMON_DTSI" <<'PYEOF'
+import sys
+from pathlib import Path
+
+dtsi_path = Path(sys.argv[1])
+lines = dtsi_path.read_text(encoding="utf-8").splitlines()
+new_lines = [
+    line for line in lines
+    if "airoha,npu = <&npu>;" not in line and "airoha,eth = <&eth>;" not in line
+]
+if len(new_lines) == len(lines):
+    raise SystemExit(f"Expected airoha,npu / airoha,eth lines not found in {dtsi_path}")
+dtsi_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+PYEOF
+    fi
+fi
+
 # 3. 纯路由版 (hg5585f-cu-router)：彻底剥离 PON/OMCI/光模块驱动，保留完整 USB 与 Wi-Fi 6，将 lan1 设为 WAN 口
 if [ "$IS_PON" = "0" ]; then
     echo "--> Stripping PON/OMCI stack from hg5585f-cu-router (preserving USB & Wi-Fi 6)..."

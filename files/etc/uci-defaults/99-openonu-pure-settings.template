@@ -3,9 +3,17 @@
 LAN_IP="__LAN_IP__"
 IS_PON="__IS_PON__"
 
-# 1. 设置默认管理 IP 与网络基础参数
-uci -q set network.lan.ipaddr="$LAN_IP"
-uci -q commit network
+# 1. 设置默认管理 IP、静态协议与 DHCP 服务
+uci -q batch <<UCIEOF
+set network.lan.proto='static'
+set network.lan.ipaddr='$LAN_IP'
+set network.lan.netmask='255.255.255.0'
+commit network
+UCIEOF
+if uci -q get dhcp.lan >/dev/null 2>&1; then
+    uci -q set dhcp.lan.ignore='0'
+    uci -q commit dhcp
+fi
 
 # 2. 设置 root 默认密码为 password（确保 SSH 与 LuCI 网页端均可直接登录）
 printf 'password\npassword\n' | passwd root >/dev/null 2>&1 || true

@@ -3,6 +3,14 @@ name: Build OpenONU 7.4 Pure Firmware
 on:
   workflow_dispatch:
     inputs:
+      target_scope:
+        description: '编译目标范围'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - hg5585f-cu
       upload_release:
         description: '发布固件到 GitHub Public Release'
         required: false
@@ -14,8 +22,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prepare-matrix:
+    name: Prepare Build Matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Select matrix targets
+        id: set-matrix
+        run: |
+          if [ "${{ github.event.inputs.target_scope }}" = "hg5585f-cu" ]; then
+            echo 'matrix={"include":[{"variant":"hg5585f-cu-router","subtarget":"an7581"},{"variant":"hg5585f-cu-pon","subtarget":"an7581"}]}' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix={"include":[{"variant":"hg5585f-cu-router","subtarget":"an7581"},{"variant":"hg5585f-cu-pon","subtarget":"an7581"},{"variant":"xg-040g-md-pon","subtarget":"an7581"},{"variant":"xg-040g-mf-pon","subtarget":"an7583"}]}' >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build ${{ matrix.variant }}
+    needs: [prepare-matrix]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -23,16 +47,7 @@ jobs:
       actions: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - variant: hg5585f-cu-router
-            subtarget: an7581
-          - variant: hg5585f-cu-pon
-            subtarget: an7581
-          - variant: xg-040g-md-pon
-            subtarget: an7581
-          - variant: xg-040g-mf-pon
-            subtarget: an7583
+      matrix: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
 
     steps:
       - name: Free disk space on runner
@@ -167,9 +182,15 @@ jobs:
         id: meta
         run: |
           BUILD_DATE=$(date -u +%Y%m%d)
-          TAG="openonu-7.4-pure-${BUILD_DATE}-r${{ github.run_number }}"
+          if [ "${{ github.event.inputs.target_scope }}" = "hg5585f-cu" ]; then
+            TAG="openonu-7.4-pure-hg5585f-cu-${BUILD_DATE}-r${{ github.run_number }}"
+            TITLE="OpenONU 7.4 Pure HG5585F-CU (${BUILD_DATE} #${{ github.run_number }})"
+          else
+            TAG="openonu-7.4-pure-${BUILD_DATE}-r${{ github.run_number }}"
+            TITLE="OpenONU 7.4 Pure Firmware (${BUILD_DATE} #${{ github.run_number }})"
+          fi
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "release_title=OpenONU 7.4 Pure Firmware (${BUILD_DATE} #${{ github.run_number }})" >> "$GITHUB_OUTPUT"
+          echo "release_title=${TITLE}" >> "$GITHUB_OUTPUT"
 
           (cd release_assets && sha256sum * > SHA256SUMS.txt)
           ls -lh release_assets/
